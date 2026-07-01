@@ -59,6 +59,16 @@ class Entry(object):
     def content_html(self):
         return f"<div class='post_text'>{self.summary_html}</div>"
 
+    def render_content(self, image_proxies=None):
+        """
+        Build the full HTML content block for this entry, as embedded in the feed's
+        <content> element. The default lays out media (images) followed by the text
+        body; subclasses may override to produce richer layouts (e.g. nested quotes).
+        :param image_proxies: optional dict of domain: proxy_uri (see generate_image_html)
+        :return: str
+        """
+        return self.generate_image_html(image_proxies=image_proxies) + "\n" + self.content_html
+
 
 class Page(object):
 
@@ -212,7 +222,7 @@ class Page(object):
             image_proxies = None
             if self.config.get('image_proxy_domains') and image_proxy_uri:
                 image_proxies = {x: image_proxy_uri for x in self.config['image_proxy_domains']}
-            content_html = entry.generate_image_html(image_proxies=image_proxies) + "\n" + entry.content_html
+            content_html = entry.render_content(image_proxies=image_proxies)
             feed_item.content(content=content_html, type="html")
         if self.is_rss_output or self.is_podcast_output:
             return fg.rss_str(pretty=True)

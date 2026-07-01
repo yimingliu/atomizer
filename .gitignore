@@ -4,3 +4,5 @@
 *.pyc
 config/feeds/*.json
 !config/feeds/test.json
+# Raw captured X requests/responses contain live credentials and real timeline data
+/data/

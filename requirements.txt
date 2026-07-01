@@ -1,10 +1,12 @@
-flask
-werkzeug
-requests
-feedgen @ git+https://github.com/yimingliu/python-feedgen@main
-python-dateutil
-parsel
-sentry-sdk[flask]
-cloudscraper
-pytest
-
+# Pinned to the versions tested against (Python 3.12).
+flask==3.1.3
+werkzeug==3.1.8
+requests==2.34.2
+feedgen @ git+https://github.com/yimingliu/python-feedgen@6354975553bf4181fd0d7f139e6b50c6266a3811
+python-dateutil==2.9.0.post0
+parsel==1.11.0
+sentry-sdk[flask]==2.63.0
+cloudscraper==1.2.71
+pytest==9.1.1
+beautifulsoup4==4.15.0
+XClientTransaction==1.0.3

@@ -3,7 +3,7 @@ import os, os.path
 import io
 import re
 import json
-from lib import html_atomizer, json_atomizer
+from lib import html_atomizer, json_atomizer, x_atomizer
 from urllib.parse import urlparse
 import cloudscraper
 import socket
@@ -48,10 +48,11 @@ app.config['IMAGEPROXY_WHITELIST'] = populate_whitelist()
 def load_from_config_file(config_path):
     config = json.load(open(config_path, 'r'))
     feed = html_atomizer.HTMLPage
-    if 'json' in config.get('feed_type'):
+    feed_type = config.get('feed_type') or ''
+    if 'json' in feed_type:
         feed = json_atomizer.JSONPage
-    # if 'twitter' in config.get('feed_type'):
-    #     feed = TWPage
+    elif 'twitter' in feed_type or feed_type == 'x':
+        feed = x_atomizer.XPage
     return feed.load_from_config(config)
 
 def make_feed(feed_id, request):
