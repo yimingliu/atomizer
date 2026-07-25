@@ -1,4 +1,5 @@
 from flask import Flask, request, abort, send_file, url_for
+from flask.helpers import get_debug_flag
 import os, os.path
 import io
 import re
@@ -9,8 +10,11 @@ import cloudscraper
 import socket
 import logging
 
-app = Flask(__name__)
-# app.config.from_object('config')
+# Machine-local settings and secrets live in instance/config.py (git-ignored).
+# instance_relative_config makes from_pyfile resolve against instance/ rather than the
+# app root; silent=True keeps the app bootable on a deploy that has no instance config.
+app = Flask(__name__, instance_relative_config=True)
+app.config.from_pyfile('config.py', silent=True)
 APP_ROOT = os.path.dirname(os.path.abspath(__file__))   # refers to application_top
 APP_STATIC = os.path.join(APP_ROOT, 'public')
 APP_CONFIG = os.path.join(APP_ROOT, 'config')
@@ -22,7 +26,13 @@ app.logger.setLevel(logging.INFO)
 
 from werkzeug.utils import secure_filename
 
-if 'SENTRY_DSN' in app.config:
+# Development is anything with the Flask debug flag set (FLASK_DEBUG, where "0"/"false"/
+# "no" count as off) or a direct `python app.py` run -- which enables debug at the bottom
+# of this file, i.e. after this check would otherwise have run. Under Passenger neither
+# holds, so production reports normally.
+IS_DEV = get_debug_flag() or __name__ == '__main__'
+
+if app.config.get('SENTRY_DSN') and not IS_DEV:
     import sentry_sdk
     from sentry_sdk.integrations.flask import FlaskIntegration
 
@@ -30,6 +40,9 @@ if 'SENTRY_DSN' in app.config:
         dsn=app.config['SENTRY_DSN'],
         integrations=[FlaskIntegration()]
     )
+    app.logger.info("Sentry error reporting enabled")
+elif app.config.get('SENTRY_DSN'):
+    app.logger.info("Sentry error reporting disabled (development mode)")
 
 def populate_whitelist():
     # for each *.json file in config_path, load the feed and add the image_proxy_domains to the whitelist
