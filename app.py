@@ -5,6 +5,7 @@ import io
 import re
 import json
 from lib import html_atomizer, json_atomizer, x_atomizer
+from lib.cf_worker import CFWorkerClient, CFWorkerError
 from urllib.parse import urlparse
 import cloudscraper
 import socket
@@ -21,7 +22,11 @@ APP_CONFIG = os.path.join(APP_ROOT, 'config')
 APP_CONFIG_FEEDS = os.path.join(APP_ROOT, 'config', 'feeds')
 
 app.config['IMAGEPROXY_WHITELIST'] = set()
+app.config['CF_WORKER_IMAGE_DOMAINS'] = set()
+cf_worker = CFWorkerClient(app.config.get('CF_WORKER_URL'), app.config.get('CF_WORKER_TOKEN'))
 MAX_PROXY_IMAGE_SIZE = 32 * 1024 * 1024
+# Readers keep their copy this long even after the Worker's image cache is purged, so keep it short
+IMAGE_BROWSER_MAX_AGE = 24 * 60 * 60
 app.logger.setLevel(logging.INFO)
 
 from werkzeug.utils import secure_filename
@@ -44,19 +49,19 @@ if app.config.get('SENTRY_DSN') and not IS_DEV:
 elif app.config.get('SENTRY_DSN'):
     app.logger.info("Sentry error reporting disabled (development mode)")
 
+def register_image_domains(feed_config):
+    domains = set(feed_config.get("image_proxy_domains") or [])
+    app.config['IMAGEPROXY_WHITELIST'] |= domains
+    if feed_config.get("handling") == "cf-worker":
+        app.config['CF_WORKER_IMAGE_DOMAINS'] |= domains
+
 def populate_whitelist():
-    # for each *.json file in config_path, load the feed and add the image_proxy_domains to the whitelist
-    whitelist = set()
     for file in os.listdir(APP_CONFIG_FEEDS):
         if file.endswith(".json"):
-            full_path = os.path.join(APP_CONFIG_FEEDS, file)
-            feed = json.load(open(full_path, 'r'))
-            if feed.get("image_proxy_domains"):
-                domains = set(feed.get("image_proxy_domains"))
-                whitelist = whitelist.union(domains)
-    return whitelist
+            with open(os.path.join(APP_CONFIG_FEEDS, file), 'r') as f:
+                register_image_domains(json.load(f))
 
-app.config['IMAGEPROXY_WHITELIST'] = populate_whitelist()
+populate_whitelist()
 
 def load_from_config_file(config_path):
     config = json.load(open(config_path, 'r'))
@@ -66,26 +71,26 @@ def load_from_config_file(config_path):
         feed = json_atomizer.JSONPage
     elif 'twitter' in feed_type or feed_type == 'x':
         feed = x_atomizer.XPage
-    return feed.load_from_config(config)
+    return feed.load_from_config(config, cf_worker=cf_worker)
 
 def make_feed(feed_id, request):
     feed_id = secure_filename(feed_id)
     feed_config_filepath = os.path.join(APP_CONFIG_FEEDS, feed_id+".json")
     if not os.path.isfile(feed_config_filepath):
         app.logger.error(f"Feed config not found: {feed_config_filepath}")
-        abort(404, message="Feed config not found")
+        abort(404, description="Feed config not found")
 
     feed = load_from_config_file(feed_config_filepath)
-    if feed.config.get("image_proxy_domains"):
-        domains = set(feed.config.get("image_proxy_domains"))
-        app.config['IMAGEPROXY_WHITELIST'] = app.config['IMAGEPROXY_WHITELIST'].union(domains)
+    register_image_domains(feed.config)
     if not feed:
         app.logger.error(f"Invalid feed from config file: {feed_config_filepath}")
         abort(400)
     feed.fetch()
     if not feed.entries:
         app.logger.error(f"No entries found in specified feed")
-        abort(404, message="No entries found in specified feed")
+        if feed.cf_worker_error:
+            abort(502, description=str(feed.cf_worker_error))
+        abort(404, description="No entries found in specified feed")
     return feed.to_feed(request.url, image_proxy_uri=url_for('proxy_image', _external=True))
 
 @app.route('/')
@@ -117,6 +122,22 @@ def is_allowed_proxy(domain):
 
     return True
 
+def send_image(response):
+    mimetype = response.headers.get('Content-Type', 'application/octet-stream')
+    max_age = IMAGE_BROWSER_MAX_AGE if mimetype.lower().startswith('image/') else None
+    return send_file(io.BytesIO(response.content), mimetype=mimetype, max_age=max_age)
+
+def send_image_from_worker(image_url):
+    try:
+        response = cf_worker.fetch_image(image_url, headers={"User-Agent": request.headers.get("User-Agent")})
+    except CFWorkerError as e:
+        if e.reason == "upstream_too_large":
+            abort(413, description="Image size exceeds the maximum allowed limit")
+        # A missing image is the site's answer; anything else is a gateway failure
+        status = e.upstream_status if e.upstream_status in (404, 410) else 502
+        abort(status, description=str(e))
+    return send_image(response)
+
 @app.route('/imageproxy')
 def proxy_image():
     image_url = request.args.get('uri')
@@ -136,6 +157,9 @@ def proxy_image():
         app.logger.error(f"Domain not allowed: {domain}")
         abort(403, description="Domain not allowed")
 
+    if domain in app.config['CF_WORKER_IMAGE_DOMAINS']:
+        return send_image_from_worker(image_url)
+
     # Fetch the image with the referer header from the url
     base_url = f"{parsed_url.scheme}://{parsed_url.netloc}"
     headers = {'Referer': base_url, "User-Agent": request.headers.get("User-Agent")}
@@ -152,7 +176,7 @@ def proxy_image():
         abort(response.status_code, description=f"Failed to fetch image")
 
     # Return the image content
-    return send_file(io.BytesIO(response.content), mimetype=response.headers['Content-Type'])
+    return send_image(response)
 
 if __name__ == '__main__':
     app.run(debug=True)

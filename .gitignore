@@ -6,3 +6,8 @@ config/feeds/*.json
 !config/feeds/test.json
 # Raw captured X requests/responses contain live credentials and real timeline data
 /data/
+# Cloudflare Worker: local secrets, dependencies and generated files
+node_modules/
+.dev.vars*
+.wrangler/
+worker-configuration.d.ts

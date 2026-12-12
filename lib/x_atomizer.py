@@ -318,8 +318,8 @@ class XPage(Page):
     # first such response we rebuild the signer from fresh key material and retry once.
     _TID_RETRY_STATUSES = (401, 403, 404)
 
-    def __init__(self, config):
-        super().__init__(config)
+    def __init__(self, config, cf_worker=None):
+        super().__init__(config, cf_worker=cf_worker)
         self.title = config.get('title') or self.title
         self.method = (config.get('method') or 'GET').upper()
         self.signer = XTransactionSigner()

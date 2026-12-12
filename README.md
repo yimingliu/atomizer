@@ -94,6 +94,62 @@ lower `max_posts` and/or poll less often. Polling also re-reads recent posts eac
 `config/feeds/*.json` (your generated config, which holds live credentials) and `data/`
 (raw captures) are git-ignored. Keep them private; do not commit them.
 
+## Cloudflare Worker egress
+
+Some sites serve a Cloudflare challenge to the server's IP address. A feed can fetch its pages and proxied images through the Worker in `workers/fetch-proxy/` by setting `"handling": "cf-worker"` in its spec file. `/imageproxy` then also uses the Worker for every domain in that feed's `image_proxy_domains`. X mode ignores this setting.
+
+The Worker is optional. Without it, a `cf-worker` feed returns a 502 with the reason `not_configured`, and other feeds are unaffected.
+
+### Deploy the Worker
+
+Requires Node 22 or later and a Cloudflare account.
+
+1. In `workers/fetch-proxy/`, run `npm ci`, then `npx wrangler login`.
+2. Create `.dev.vars` (git-ignored) with a random token, for example from `openssl rand -hex 32`, and the exact hostnames of the pages and images. Subdomains are not matched implicitly.
+
+   ```
+   FETCH_TOKEN=<token>
+   ALLOWED_HOSTS_JSON='["www.example.com", "images.example.com"]'
+   ```
+3. Run `npm run deploy -- --secrets-file .dev.vars`. Wrangler prints the Worker's URL.
+
+Later code changes need only `npm run deploy`; the secrets stay in place. To change the allowed hosts, edit `.dev.vars` and repeat step 3. `npm run check` runs the type checks, the tests and a dry-run deploy.
+
+### Configure Atomizer
+
+Add the Worker's URL and token to `instance/config.py`, which is git-ignored. The file must be readable by the app's user and should not be world-readable.
+
+```
+CF_WORKER_URL = "https://atomizer-fetch-proxy.<account>.workers.dev"
+CF_WORKER_TOKEN = "<token>"
+```
+
+Restart the app after changing this file or a feed's `handling`.
+
+### Image caching
+
+Cloudflare keeps images fetched through the Worker for up to 30 days, and may drop rarely requested ones sooner. Nothing is written to the server's disk. Pages and errors are never cached. Each image request counts as two Worker requests, cached or not. The cache has no separate charge.
+
+To empty the cache, run this from the project directory with the app's virtual environment:
+
+```
+python tools/purge_image_cache.py
+```
+
+Browsers keep their own copy of any `/imageproxy` image for one day, which the purge does not clear; a hard reload does. To turn the Cloudflare cache off, set `enabled` to `false` under `ImageCache` in `workers/fetch-proxy/wrangler.jsonc` and run `npm run deploy`.
+
+### Failures
+
+Atomizer logs the reason for each failed Worker fetch. If one of several `uri`s fails, the feed contains the entries from the others; if no entries remain, the feed returns a 502.
+
+- `host_not_allowed`: the URL, or a redirect from it, is not HTTPS on a host in `ALLOWED_HOSTS_JSON`.
+- `upstream_challenge`: the site challenged the Worker too.
+- `upstream_http_error`: the site returned an error status or too many redirects.
+- `upstream_too_large`: the response is over 32 MiB.
+- `upstream_unreachable`: the site did not answer within 12 seconds.
+- `unauthorized`: the two tokens differ.
+- `worker_unreachable`: Atomizer could not reach the Worker, or the response was cut off.
+
 ## Installation
 
 To run locally:

@@ -1,8 +1,12 @@
 import requests
 import datetime
+import logging
 from feedgen.feed import FeedGenerator
 import cloudscraper
 from urllib.parse import urlparse
+from lib.cf_worker import CFWorkerClient, CFWorkerError
+
+logger = logging.getLogger(__name__)
 
 MAX_PAGE_FETCHES = 100
 
@@ -72,9 +76,11 @@ class Entry(object):
 
 class Page(object):
 
-    def __init__(self, config):
+    def __init__(self, config, cf_worker=None):
         self.entries = []
         self.config = config
+        self.cf_worker = cf_worker or CFWorkerClient()
+        self.cf_worker_error = None
         self.uri = self.config['uri']
         self.title = self.uri
         self.image = None
@@ -95,8 +101,8 @@ class Page(object):
         return self.config.get("output_type") == "rss"
 
     @classmethod
-    def load_from_config(cls, config_dict):
-        return cls(config_dict)
+    def load_from_config(cls, config_dict, cf_worker=None):
+        return cls(config_dict, cf_worker=cf_worker)
 
     @staticmethod
     def is_list_like(obj):
@@ -126,12 +132,18 @@ class Page(object):
             # print(f"Fetching {uri} page {i}")
             if offset_param and per_page:
                 params[offset_param] = i * per_page
-            response = self.fetch_page(uri, headers, params)
+            try:
+                response = self.fetch_page(uri, headers, params)
+            except CFWorkerError as e:
+                self.cf_worker_error = e
+                break
             if response.status_code < 300:
                 page_entries = self.parse_entries_from_response(response)
                 if not page_entries:
                     break
                 entries.extend(page_entries)
+            else:
+                logger.warning("Skipping %s: HTTP status %s", uri, response.status_code)
         return entries
 
     def parse_entries_from_response(self, response):
@@ -140,6 +152,8 @@ class Page(object):
     def fetch_page(self, uri, headers, params):
         if self.config.get("handling") == "cloudflare":
             response = self.get_cloudflare(uri, headers=headers, params=params)
+        elif self.config.get("handling") == "cf-worker":
+            response = self.cf_worker.fetch(uri, headers=headers, params=params)
         else:
             response = requests.get(uri, headers=headers, params=params, timeout=120)
         return response

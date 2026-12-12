@@ -1,0 +1,23 @@
+{
+  "name": "atomizer-fetch-proxy",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "check": "npm run typecheck && npm test && npm run deploy:dry",
+    "deploy": "wrangler deploy",
+    "deploy:dry": "wrangler deploy --dry-run",
+    "test": "vitest run",
+    "typecheck": "npm run types && tsc --noEmit && tsc --noEmit -p tests/tsconfig.json",
+    "types": "wrangler types --strict-vars=false"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.11.3",
+    "typescript": "7.0.2",
+    "vitest": "4.1.12",
+    "wrangler": "4.173.1"
+  }
+}
