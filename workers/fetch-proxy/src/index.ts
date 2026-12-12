@@ -1,11 +1,20 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 
-import { handleImageMiss, handleRequest } from "./proxy";
+import { ProxyError } from "./errors";
+import { Gateway } from "./gateway";
+import { Upstream, type FetchFunction } from "./upstream";
 
 /** Cached by Cloudflare: fetch() runs only on a miss. Reachable only from the default entrypoint. */
 export class ImageCache extends WorkerEntrypoint<Env> {
   fetch(request: Request): Promise<Response> {
-    return handleImageMiss(request, this.env);
+    return ImageCache.handleMiss(request, this.env);
+  }
+
+  static handleMiss(request: Request, env: Env, fetchFunction?: FetchFunction): Promise<Response> {
+    const source = new URL(request.url).searchParams.get("url");
+    return ProxyError.capture(async () =>
+      new Upstream(env, fetchFunction).fetch(source, Upstream.forwardedHeaders(request)),
+    );
   }
 
   // A purge covers only the entrypoint that calls it, so it has to run here.
@@ -17,6 +26,6 @@ export class ImageCache extends WorkerEntrypoint<Env> {
 
 export default {
   fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    return handleRequest(request, env, ctx.exports.ImageCache);
+    return new Gateway(env, ctx.exports.ImageCache).handle(request);
   },
 } satisfies ExportedHandler<Env>;

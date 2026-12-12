@@ -1,5 +1,8 @@
 import json
 import logging
+import re
+import runpy
+import socket
 from unittest import mock
 
 import pytest
@@ -8,6 +11,7 @@ import requests
 import app as atomizer_app
 from lib.cf_worker import CFWorkerClient, CFWorkerError
 from lib.html_atomizer import HTMLPage
+from lib.image_proxy import ImageProxy
 
 WORKER_URL = "https://worker.test"
 TOKEN = "worker-secret-token"
@@ -64,14 +68,14 @@ def scraper():
 def add_feed(tmp_path, monkeypatch):
     """Serve only the feeds a test writes, with a configured Worker client."""
     monkeypatch.setattr(atomizer_app, "APP_CONFIG_FEEDS", str(tmp_path))
-    monkeypatch.setattr(atomizer_app, "cf_worker", CFWorkerClient(WORKER_URL, TOKEN))
-    monkeypatch.setitem(atomizer_app.app.config, "IMAGEPROXY_WHITELIST", set())
-    monkeypatch.setitem(atomizer_app.app.config, "CF_WORKER_IMAGE_DOMAINS", set())
-    monkeypatch.setattr(atomizer_app.socket, "gethostbyname", lambda domain: "203.0.113.1")
+    worker = CFWorkerClient(WORKER_URL, TOKEN)
+    monkeypatch.setattr(atomizer_app, "cf_worker", worker)
+    monkeypatch.setattr(atomizer_app, "image_proxy", ImageProxy(worker))
+    monkeypatch.setattr("socket.gethostbyname", lambda domain: "203.0.113.1")
 
     def add(**overrides):
         (tmp_path / "test.json").write_text(json.dumps({**FEED_CONFIG, **overrides}))
-        atomizer_app.populate_whitelist()
+        atomizer_app.image_proxy.register_feeds(str(tmp_path))
     return add
 
 
@@ -155,6 +159,39 @@ def test_feed_keeps_the_uri_that_worked(add_feed, client, http_get, caplog):
     assert "https://pages.test/a/" in caplog.text
 
 
+@pytest.mark.parametrize("uris", [
+    ["pages.test/a/", "https://pages.test/b/"],
+    ["https://pages.test/b/", "pages.test/a/"],
+])
+def test_feed_survives_a_malformed_uri(add_feed, client, http_get, uris):
+    add_feed(uri=uris)
+    http_get.return_value = make_response(PAGE_HTML)
+    assert client.get("/feeds/test").status_code == 200
+
+
+def test_image_query_string_survives_the_round_trip(add_feed, client, http_get):
+    add_feed()
+    image = f"{IMAGE_URL}?v=1&w=300&name=a%20b"
+    http_get.return_value = make_response(PAGE_HTML.replace(IMAGE_URL, image.replace("&", "&amp;")))
+    feed = client.get("/feeds/test").text
+    http_get.return_value = make_response(b"\x89PNG", content_type="image/png")
+    client.get(re.search(r"/imageproxy\?[^']+", feed).group())
+    assert http_get.call_args.kwargs["headers"]["X-Atomizer-Source-URL"] == image
+
+
+def test_missing_feed_directory_registers_nothing(tmp_path):
+    proxy = ImageProxy(CFWorkerClient())
+    proxy.register_feeds(str(tmp_path / "missing"))
+    assert proxy.allowed_domains == set()
+
+
+@pytest.mark.parametrize("body", ["<html>", "{}", "[]", '{"purged": false}'])
+def test_unconfirmed_purge_is_a_failure(body):
+    with mock.patch("requests.post", return_value=make_response(body)):
+        with pytest.raises(CFWorkerError, match="purge_not_confirmed"):
+            CFWorkerClient(WORKER_URL, TOKEN).purge_images()
+
+
 def test_worker_failure_stops_pagination(http_get):
     http_get.return_value = worker_failure("upstream_challenge", 403)
     config = {**FEED_CONFIG, "offset_param": "start", "per_page": 10}
@@ -212,6 +249,7 @@ def test_image_through_worker(add_feed, client, http_get, scraper):
 @pytest.mark.parametrize("failure, status", [
     (worker_failure("upstream_challenge", 403), 502),
     (worker_failure("upstream_http_error", 404), 404),
+    (worker_failure("upstream_http_error", 410), 410),
     (worker_failure("upstream_http_error", 520), 502),
     (worker_failure("upstream_too_large", 200), 413),
     (requests.Timeout("slow"), 502),
@@ -232,7 +270,8 @@ def test_non_image_is_not_cached_by_browsers(add_feed, client, http_get):
 
 
 def test_purge_images():
-    with mock.patch("requests.post", side_effect=[make_response("{}"), worker_failure("purge_failed")]) as post:
+    results = [make_response('{"purged": true}'), worker_failure("purge_failed")]
+    with mock.patch("requests.post", side_effect=results) as post:
         worker = CFWorkerClient(WORKER_URL, TOKEN)
         worker.purge_images()
         post.assert_called_once_with(f"{WORKER_URL}/purge", headers={"Authorization": f"Bearer {TOKEN}"},
@@ -252,3 +291,37 @@ def test_image_for_other_feeds_uses_cloudscraper(add_feed, client, http_get, scr
     scraper.get.return_value = make_response(b"\x89PNG", content_type="image/png")
     assert client.get("/imageproxy", query_string={"uri": IMAGE_URL}).status_code == 200
     http_get.assert_not_called()
+    assert scraper.get.call_args.kwargs["headers"]["Referer"] == f"https://{IMAGE_HOST}"
+
+
+@pytest.mark.parametrize("headers, status, expected", [
+    ({"Content-Length": str(ImageProxy.MAX_IMAGE_SIZE + 1)}, 200, 413),
+    ({}, 404, 404),
+])
+def test_direct_image_failure(add_feed, client, scraper, headers, status, expected):
+    add_feed(handling=None)
+    scraper.get.return_value = make_response(b"x", status=status, content_type="image/png", **headers)
+    assert client.get("/imageproxy", query_string={"uri": IMAGE_URL}).status_code == expected
+
+
+@pytest.mark.parametrize("ip_address", ["10.0.0.1", "192.168.1.1", "127.0.0.1"])
+def test_image_host_on_a_private_address_is_refused(add_feed, client, http_get, scraper, monkeypatch, ip_address):
+    add_feed()
+    monkeypatch.setattr("socket.gethostbyname", lambda domain: ip_address)
+    assert client.get("/imageproxy", query_string={"uri": IMAGE_URL}).status_code == 403
+    http_get.assert_not_called()
+    scraper.get.assert_not_called()
+
+
+def test_image_host_that_does_not_resolve_is_refused(add_feed, client, http_get, monkeypatch):
+    add_feed()
+    monkeypatch.setattr("socket.gethostbyname", mock.Mock(side_effect=socket.gaierror))
+    assert client.get("/imageproxy", query_string={"uri": IMAGE_URL}).status_code == 403
+    http_get.assert_not_called()
+
+
+def test_image_hosts_are_registered_at_startup():
+    """Readers request stored image links after a restart, before any feed has been fetched."""
+    with mock.patch.object(ImageProxy, "register_feeds") as register_feeds:
+        runpy.run_path(atomizer_app.__file__)
+    register_feeds.assert_called_once_with(atomizer_app.APP_CONFIG_FEEDS)

@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { handleImageMiss, handleRequest as handle } from "../src/proxy";
+import { Gateway, type ImageCacheStub } from "../src/gateway";
+import { ImageCache } from "../src/index";
+import type { FetchFunction } from "../src/upstream";
 
 const TOKEN = "test-token";
 const PAGE_URL = "https://pages.test/files/?page=2";
@@ -28,13 +30,25 @@ function cacheStub(response = new Response()) {
   };
 }
 
-function handleRequest(request: Request, requestEnv: Env, fetchUpstream: Parameters<typeof handle>[3]) {
+function handle(request: Request, requestEnv: Env, cache: ImageCacheStub, fetchUpstream: FetchFunction) {
+  return new Gateway(requestEnv, cache, fetchUpstream).handle(request);
+}
+
+function handleRequest(request: Request, requestEnv: Env, fetchUpstream: FetchFunction) {
   return handle(request, requestEnv, cacheStub(), fetchUpstream);
 }
 
 function upstream(...responses: Response[]) {
   const queue = [...responses];
-  return vi.fn(async (_input: string, _init: RequestInit) => queue.shift() ?? new Response("unexpected", { status: 500 }));
+  return vi.fn(
+    async (_input: string, _init: RequestInit) => queue.shift() ?? new Response("unexpected", { status: 500 }),
+  );
+}
+
+function hang(_input: string, init: RequestInit): Promise<Response> {
+  return new Promise((_resolve, reject) => {
+    init.signal?.addEventListener("abort", () => reject(new Error("timed out")));
+  });
 }
 
 function redirect(location: string): Response {
@@ -54,7 +68,11 @@ describe("request checks", () => {
     ["other scheme", { Authorization: `Basic ${TOKEN}` }],
   ])("rejects %s without contacting the site", async (_name, headers) => {
     const fetchUpstream = upstream();
-    await expectRejection(await handleRequest(proxyRequest(PAGE_URL, headers), env, fetchUpstream), 401, "unauthorized");
+    await expectRejection(
+      await handleRequest(proxyRequest(PAGE_URL, headers), env, fetchUpstream),
+      401,
+      "unauthorized",
+    );
     expect(fetchUpstream).not.toHaveBeenCalled();
   });
 
@@ -66,8 +84,10 @@ describe("request checks", () => {
   it("serves only known routes and methods", async () => {
     const headers = { Authorization: `Bearer ${TOKEN}` };
     const other = new Request("https://proxy.test/other", { headers });
+    const query = new Request("https://proxy.test/fetch?url=https://pages.test/", { headers });
     const post = new Request("https://proxy.test/fetch", { method: "POST", headers });
     await expectRejection(await handleRequest(other, env, upstream()), 404, "not_found");
+    await expectRejection(await handleRequest(query, env, upstream()), 404, "not_found");
     await expectRejection(await handleRequest(post, env, upstream()), 405, "method_not_allowed");
   });
 
@@ -81,7 +101,8 @@ describe("request checks", () => {
     "https://sub.pages.test/",
     "https://pages.test./",
     "https://pages.test:8443/",
-    "https://user:secret@pages.test/",
+    "https://user@pages.test/",
+    "https://:secret@pages.test/",
     "https://pages.test@other.test/",
   ])("rejects target %s", async (source) => {
     const fetchUpstream = upstream();
@@ -96,10 +117,27 @@ describe("request checks", () => {
 });
 
 describe("upstream fetch", () => {
+  it("matches allowlist entries regardless of case", async () => {
+    const response = await handleRequest(
+      proxyRequest(),
+      { ...env, ALLOWED_HOSTS_JSON: '["Pages.Test"]' },
+      upstream(new Response("ok")),
+    );
+    expect(response.status).toBe(200);
+  });
+
+  it("never lets fetch follow redirects by itself, which would skip the host check", async () => {
+    const fetchUpstream = upstream(redirect("/moved"), new Response("ok"));
+    await handleRequest(proxyRequest(), env, fetchUpstream);
+    expect(fetchUpstream.mock.calls.map(([, init]) => init.redirect)).toEqual(["manual", "manual"]);
+  });
+
   it("returns the body and content type, forwarding only Accept and User-Agent", async () => {
-    const fetchUpstream = upstream(new Response("<html>", {
-      headers: { "Content-Type": "text/html;charset=UTF-8", "Set-Cookie": "session=1" },
-    }));
+    const fetchUpstream = upstream(
+      new Response("<html>", {
+        headers: { "Content-Type": "text/html;charset=UTF-8", "Set-Cookie": "session=1" },
+      }),
+    );
     const request = proxyRequest(PAGE_URL, { Accept: "text/html", Cookie: "a=b", "User-Agent": "Reader/1.0" });
     const response = await handleRequest(request, env, fetchUpstream);
 
@@ -124,11 +162,14 @@ describe("upstream fetch", () => {
     ]);
   });
 
-  it.each(["https://other.test/", "http://pages.test/", "//other.test/"])("refuses a redirect to %s", async (location) => {
-    const fetchUpstream = upstream(redirect(location));
-    await expectRejection(await handleRequest(proxyRequest(), env, fetchUpstream), 403, "host_not_allowed");
-    expect(fetchUpstream).toHaveBeenCalledTimes(1);
-  });
+  it.each(["https://other.test/", "http://pages.test/", "//other.test/"])(
+    "refuses a redirect to %s",
+    async (location) => {
+      const fetchUpstream = upstream(redirect(location));
+      await expectRejection(await handleRequest(proxyRequest(), env, fetchUpstream), 403, "host_not_allowed");
+      expect(fetchUpstream).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("stops after three redirects", async () => {
     const fetchUpstream = upstream(...Array.from({ length: 6 }, () => redirect("/loop")));
@@ -147,6 +188,11 @@ describe("upstream fetch", () => {
     await expectRejection(response, 502, "upstream_http_error");
   });
 
+  it.each([204, 206])("rejects an incomplete %i response", async (status) => {
+    const partial = new Response(status === 204 ? null : "half", { status, headers: { "Content-Type": "image/png" } });
+    await expectRejection(await handleRequest(proxyRequest(), env, upstream(partial)), 502, "upstream_http_error");
+  });
+
   it("rejects a declared length over the cap", async () => {
     const large = new Response("12345", { headers: { "Content-Length": "5" } });
     const response = await handleRequest(proxyRequest(), { ...env, MAX_BODY_BYTES: 4 }, upstream(large));
@@ -162,9 +208,6 @@ describe("upstream fetch", () => {
   });
 
   it("gives up when the site does not answer in time", async () => {
-    const hang = (_input: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
-      init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
-    });
     const response = await handleRequest(proxyRequest(), { ...env, UPSTREAM_TIMEOUT_MS: 20 }, hang);
     await expectRejection(response, 502, "upstream_unreachable");
   });
@@ -175,11 +218,15 @@ describe("image cache", () => {
   const auth = { Authorization: `Bearer ${TOKEN}` };
 
   function imageRequest(source: string, headers: Record<string, string> = {}): Request {
-    return new Request("https://proxy.test/image", { headers: { ...auth, "X-Atomizer-Source-URL": source, ...headers } });
+    return new Request("https://proxy.test/image", {
+      headers: { ...auth, "X-Atomizer-Source-URL": source, ...headers },
+    });
   }
 
   it("keys the cache on the image URL and never passes the token", async () => {
-    const cache = cacheStub(new Response("png", { headers: { "Cf-Cache-Status": "HIT", "Content-Type": "image/png" } }));
+    const cache = cacheStub(
+      new Response("png", { headers: { "Cf-Cache-Status": "HIT", "Content-Type": "image/png" } }),
+    );
     const response = await handle(imageRequest(IMAGE_URL, { "User-Agent": "Reader/1.0" }), env, cache, upstream());
 
     expect(await response.text()).toBe("png");
@@ -193,20 +240,33 @@ describe("image cache", () => {
     const cache = cacheStub();
     const badToken = imageRequest(IMAGE_URL, { Authorization: "Bearer wrong" });
     await expectRejection(await handle(badToken, env, cache, upstream()), 401, "unauthorized");
-    await expectRejection(await handle(imageRequest("https://other.test/a.png"), env, cache, upstream()), 403, "host_not_allowed");
+    await expectRejection(
+      await handle(imageRequest("https://other.test/a.png"), env, cache, upstream()),
+      403,
+      "host_not_allowed",
+    );
     expect(cache.fetch).not.toHaveBeenCalled();
   });
 
   it("does not use the cache for pages", async () => {
     const cache = cacheStub();
-    const response = await handle(proxyRequest(), env, cache, upstream(new Response("<html>", { headers: { "Content-Type": "text/html" } })));
+    const response = await handle(
+      proxyRequest(),
+      env,
+      cache,
+      upstream(new Response("<html>", { headers: { "Content-Type": "text/html" } })),
+    );
     expect(await response.text()).toBe("<html>");
     expect(response.headers.get("Cache-Control")).toBe("no-store");
     expect(cache.fetch).not.toHaveBeenCalled();
   });
 
   const miss = (response: Response, source = IMAGE_URL) =>
-    handleImageMiss(new Request(`https://image-cache/?url=${encodeURIComponent(source)}`), env, upstream(response));
+    ImageCache.handleMiss(
+      new Request(`https://image-cache/?url=${encodeURIComponent(source)}`),
+      env,
+      upstream(response),
+    );
 
   it("marks only successful images as cacheable", async () => {
     const image = await miss(new Response("png", { headers: { "Content-Type": "image/png" } }));

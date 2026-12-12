@@ -3,7 +3,7 @@ import json
 import os
 import re
 from unittest import mock
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlparse
 
 import parsel
 
@@ -176,16 +176,16 @@ def test_three_photo_layout_tall_left_cell_is_on_anchor():
     assert not re.search(r'<img [^>]*grid-row', content)
 
 
-def test_photos_routed_through_image_proxy_are_url_encoded():
+def test_photos_routed_through_image_proxy_keep_their_query_string():
     page = _parse_fixture()
     erin = next(e for e in page.entries if e.screen_name == 'erin')
+    photo = next(m for m in erin.media if m['type'] == 'photo')
+    photo['url'] = 'https://pbs.twimg.com/media/FAKEPHOTO1?format=jpg&name=large'
     content = erin.render_content(
         image_proxies={'pbs.twimg.com': 'https://feeds.example.com/imageproxy'})
-    expected = 'https://feeds.example.com/imageproxy?' + urlencode(
-        {'uri': 'https://pbs.twimg.com/media/FAKEPHOTO1.jpg'})
-    assert expected in content
-    # the raw (unencoded) image URL must not leak as a bare query value
-    assert '?uri=https://pbs.twimg.com' not in content
+    src = parsel.Selector(content).xpath('//img/@src').get()
+    assert src.startswith('https://feeds.example.com/imageproxy?')
+    assert parse_qs(urlparse(src).query) == {'uri': [photo['url']]}
 
 
 # --- videos & GIFs (M3) ------------------------------------------------------

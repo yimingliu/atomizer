@@ -14,10 +14,10 @@ from flask import Config
 APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, APP_ROOT)
 
-from lib.cf_worker import CFWorkerClient, CFWorkerError
+from lib.cf_worker import CFWorkerClient, CFWorkerError  # noqa: E402
 
 
-def main():
+def main() -> int:
     config = Config(os.path.join(APP_ROOT, 'instance'))
     config.from_pyfile('config.py', silent=True)
     try:

@@ -12,7 +12,7 @@ A prototype Python Atom feed server for transforming arbitrary web pages or JSON
 
 ## Major prerequisites
 
-- Python 3.9+ (tested on 3.12)
+- Python 3.10+ (tested on 3.12)
 - Flask
 - feedgen
 - parsel
@@ -96,7 +96,7 @@ lower `max_posts` and/or poll less often. Polling also re-reads recent posts eac
 
 ## Cloudflare Worker egress
 
-Some sites serve a Cloudflare challenge to the server's IP address. A feed can fetch its pages and proxied images through the Worker in `workers/fetch-proxy/` by setting `"handling": "cf-worker"` in its spec file. `/imageproxy` then also uses the Worker for every domain in that feed's `image_proxy_domains`. X mode ignores this setting.
+Some sites serve a Cloudflare challenge to the server's IP address. A feed can fetch its pages and proxied images through the Worker in `workers/fetch-proxy/` by setting `"handling": "cf-worker"` in its spec file. `/imageproxy` then also uses the Worker for every domain in that feed's `image_proxy_domains`, including for other feeds that use the same image domain. X mode ignores this setting.
 
 The Worker is optional. Without it, a `cf-worker` feed returns a 502 with the reason `not_configured`, and other feeds are unaffected.
 
@@ -148,6 +148,7 @@ Atomizer logs the reason for each failed Worker fetch. If one of several `uri`s 
 - `upstream_too_large`: the response is over 32 MiB.
 - `upstream_unreachable`: the site did not answer within 12 seconds.
 - `unauthorized`: the two tokens differ.
+- `invalid_url`: the `uri` in the spec file is malformed, for example missing `https://`.
 - `worker_unreachable`: Atomizer could not reach the Worker, or the response was cut off.
 
 ## Installation

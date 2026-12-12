@@ -3,7 +3,7 @@ import datetime
 import logging
 from feedgen.feed import FeedGenerator
 import cloudscraper
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 from lib.cf_worker import CFWorkerClient, CFWorkerError
 
 logger = logging.getLogger(__name__)
@@ -44,20 +44,19 @@ class Entry(object):
         :param image_proxies: dict of domain: proxy_uri
         :return: str
         """
-        images = self.image
-        if not images:
+        if not self.image:
             return ""
-        if image_proxies:
-            # if we have image proxies specified, check the domain of each image
-            images = []
-            for image in self.image:
-                parsed = urlparse(image)
-                if parsed.netloc in image_proxies:
-                    images.append(image_proxies[parsed.netloc] + f"?uri={image}")
-                else:
-                    images.append(image)
-        image_tags = "\n".join(["<img src='%s' />" % x for x in images])
+        image_tags = "\n".join(["<img src='%s' />" % self.proxy_url(x, image_proxies) for x in self.image])
         return f"<div class='post_image'>{image_tags}</div>"
+
+    @staticmethod
+    def proxy_url(url: str, image_proxies: dict[str, str] | None = None) -> str:
+        """
+        Route an image through the image proxy configured for its host, if any. The URL is encoded
+        so that its own query string reaches the proxy intact.
+        """
+        proxy = (image_proxies or {}).get(urlparse(url).netloc)
+        return f"{proxy}?uri={quote(url, safe=':/')}" if proxy else url
 
     @property
     def content_html(self):
@@ -135,7 +134,7 @@ class Page(object):
             try:
                 response = self.fetch_page(uri, headers, params)
             except CFWorkerError as e:
-                self.cf_worker_error = e
+                self.cf_worker_error = str(e)
                 break
             if response.status_code < 300:
                 page_entries = self.parse_entries_from_response(response)

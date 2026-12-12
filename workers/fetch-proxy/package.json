@@ -7,17 +7,25 @@
     "node": ">=22"
   },
   "scripts": {
-    "check": "npm run typecheck && npm test && npm run deploy:dry",
+    "check": "npm run typecheck && npm run lint && npm test && npm run deploy:dry",
     "deploy": "wrangler deploy",
     "deploy:dry": "wrangler deploy --dry-run",
+    "format": "prettier --write .",
+    "lint": "oxlint --type-aware --deny-warnings && prettier --check .",
     "test": "vitest run",
     "typecheck": "npm run types && tsc --noEmit && tsc --noEmit -p tests/tsconfig.json",
     "types": "wrangler types --strict-vars=false"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.11.3",
+    "oxlint": "1.97.0",
+    "oxlint-tsgolint": "7.0.2009",
+    "prettier": "3.10.2",
     "typescript": "7.0.2",
     "vitest": "4.1.12",
     "wrangler": "4.173.1"
+  },
+  "prettier": {
+    "printWidth": 120
   }
 }

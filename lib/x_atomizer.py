@@ -16,7 +16,7 @@ import datetime
 import html
 import json
 import re
-from urllib.parse import urlencode, urlparse
+from urllib.parse import urlparse
 
 import dateutil.parser
 import requests
@@ -204,21 +204,8 @@ class XEntry(Entry):
 
     # -- media rendering ------------------------------------------------------
 
-    def _proxy_url(self, url, image_proxies):
-        """Route an image through the configured image proxy when its host matches.
-
-        The image URL is URL-encoded into the ``uri`` query param so any query string
-        it carries is preserved end-to-end (X doesn't need proxying — `pbs.twimg.com`
-        hotlinks fine — but this stays correct for opt-in privacy proxying).
-        """
-        if image_proxies:
-            netloc = urlparse(url).netloc
-            if netloc in image_proxies:
-                return f"{image_proxies[netloc]}?{urlencode({'uri': url})}"
-        return url
-
     def _img_tag(self, photo, image_proxies, style):
-        src = html.escape(self._proxy_url(photo['url'], image_proxies), quote=True)
+        src = html.escape(self.proxy_url(photo['url'], image_proxies), quote=True)
         alt = html.escape(photo.get('alt') or '', quote=True)
         return f'<img src="{src}" alt="{alt}" loading="lazy" style="{style}" />'
 
@@ -253,7 +240,7 @@ class XEntry(Entry):
             attrs = 'controls preload="metadata"'
         poster_attr = ""
         if clip.get('poster'):
-            poster = html.escape(self._proxy_url(clip['poster'], image_proxies), quote=True)
+            poster = html.escape(self.proxy_url(clip['poster'], image_proxies), quote=True)
             poster_attr = f' poster="{poster}"'
         href = html.escape(clip.get('link') or self.permalink, quote=True)
         src = html.escape(mp4, quote=True)

@@ -8,33 +8,30 @@
   "upload_source_maps": true,
   "vars": {
     "MAX_BODY_BYTES": 33554432,
-    "UPSTREAM_TIMEOUT_MS": 12000
+    "UPSTREAM_TIMEOUT_MS": 12000,
   },
   "secrets": {
-    "required": [
-      "ALLOWED_HOSTS_JSON",
-      "FETCH_TOKEN"
-    ]
+    "required": ["ALLOWED_HOSTS_JSON", "FETCH_TOKEN"],
   },
   // The public entrypoint must run on every request to check the token, so only ImageCache is cached.
   "cache": {
     "enabled": false,
-    "cross_version_cache": true
+    "cross_version_cache": true,
   },
   "exports": {
     "ImageCache": {
       "type": "worker",
       "cache": {
-        "enabled": true
-      }
-    }
+        "enabled": true,
+      },
+    },
   },
   "observability": {
     "enabled": true,
     "head_sampling_rate": 1,
     "traces": {
       "enabled": true,
-      "head_sampling_rate": 0.1
-    }
-  }
+      "head_sampling_rate": 0.1,
+    },
+  },
 }
