@@ -10,4 +10,4 @@ config/feeds/*.json
 node_modules/
 .dev.vars*
 .wrangler/
-worker-configuration.d.ts
+.cloudflare/

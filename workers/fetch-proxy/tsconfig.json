@@ -1,5 +1,6 @@
 {
   "compilerOptions": {
+    "allowImportingTsExtensions": true,
     "isolatedModules": true,
     "lib": ["ES2022"],
     "module": "ESNext",
@@ -7,7 +8,7 @@
     "noEmit": true,
     "strict": true,
     "target": "ES2022",
-    "types": ["./worker-configuration.d.ts"]
+    "types": ["./.cloudflare/types/index.d.ts"]
   },
   "include": ["src/**/*.ts"]
 }

@@ -5,5 +5,5 @@
     "correctness": "error",
     "suspicious": "error"
   },
-  "ignorePatterns": ["worker-configuration.d.ts"]
+  "ignorePatterns": [".cloudflare"]
 }

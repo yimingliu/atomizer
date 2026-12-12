@@ -102,16 +102,16 @@ The Worker is optional. Without it, a `cf-worker` feed returns a 502 with the re
 
 ### Deploy the Worker
 
-Requires Node 22 or later and a Cloudflare account.
+Requires a Cloudflare account and Node 22.23, 24.22 or 26.12, or a later release of one of those major versions.
 
-1. In `workers/fetch-proxy/`, run `npm ci`, then `npx wrangler login`.
+1. In `workers/fetch-proxy/`, run `npm ci`, then `npx cf auth login`.
 2. Create `.dev.vars` (git-ignored) with a random token, for example from `openssl rand -hex 32`, and the exact hostnames of the pages and images. Subdomains are not matched implicitly.
 
    ```
    FETCH_TOKEN=<token>
    ALLOWED_HOSTS_JSON='["www.example.com", "images.example.com"]'
    ```
-3. Run `npm run deploy -- --secrets-file .dev.vars`. Wrangler prints the Worker's URL.
+3. Run `npm run deploy -- --secrets-file .dev.vars`. `cf` prints the Worker's URL.
 
 Later code changes need only `npm run deploy`; the secrets stay in place. To change the allowed hosts, edit `.dev.vars` and repeat step 3. `npm run check` runs the type checks, the tests and a dry-run deploy.
 
@@ -136,7 +136,7 @@ To empty the cache, run this from the project directory with the app's virtual e
 python tools/purge_image_cache.py
 ```
 
-Browsers keep their own copy of any `/imageproxy` image for one day, which the purge does not clear; a hard reload does. To turn the Cloudflare cache off, set `enabled` to `false` under `ImageCache` in `workers/fetch-proxy/wrangler.jsonc` and run `npm run deploy`.
+Browsers keep their own copy of any `/imageproxy` image for one day, which the purge does not clear; a hard reload does. To turn the Cloudflare cache off, set `enabled` to `false` under `ImageCache` in `workers/fetch-proxy/cloudflare.config.ts` and run `npm run deploy`.
 
 ### Failures
 

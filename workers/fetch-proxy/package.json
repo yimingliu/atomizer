@@ -8,16 +8,17 @@
   },
   "scripts": {
     "check": "npm run typecheck && npm run lint && npm test && npm run deploy:dry",
-    "deploy": "wrangler deploy",
-    "deploy:dry": "wrangler deploy --dry-run",
+    "deploy": "cf deploy",
+    "deploy:dry": "cf deploy --dry-run",
     "format": "prettier --write .",
     "lint": "oxlint --type-aware --deny-warnings && prettier --check .",
     "test": "vitest run",
     "typecheck": "npm run types && tsc --noEmit && tsc --noEmit -p tests/tsconfig.json",
-    "types": "wrangler types --strict-vars=false"
+    "types": "cf workers types"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.11.3",
+    "cf": "1.1.0",
     "oxlint": "1.97.0",
     "oxlint-tsgolint": "7.0.2009",
     "prettier": "3.10.2",
